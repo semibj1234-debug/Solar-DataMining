@@ -13,7 +13,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from pyproj import Transformer
 
-os.chdir('C:/Users/semi0/내 드라이브/01_Kumoh/01_3학년 2학기/데이터마이닝/Term Project')
+os.chdir('C:/Users/user/내 드라이브/01_KIT/01_3학년 2학기/데이터마이닝/Term Project')
 
 plt.rcParams['font.family'] = 'Malgun Gothic'
 plt.rcParams['axes.unicode_minus'] = False
@@ -159,7 +159,31 @@ plt.scatter(
 plt.axis('equal')
 plt.legend()
 plt.show()
+#%%
+import matplotlib.pyplot as plt
+import contextily as ctx
 
+fig, ax = plt.subplots(figsize=(9, 9), dpi=300)
+
+# 관측소
+ax.scatter(station_meta['x'], station_meta['y'], c='#475569', s=50, alpha=0.75, 
+           edgecolors='white', linewidth=0.7, label='관측소', zorder=2)
+
+# 발전소
+ax.scatter(plant_meta['x'], plant_meta['y'], c='#EF4444', s=100,
+           edgecolors='#7F1D1D', linewidth=1.2, label='발전소', zorder=3)
+
+ctx.add_basemap(ax, crs='EPSG:5179', source=ctx.providers.Esri.WorldGrayCanvas, alpha=0.85)
+
+ax.set_axis_off()
+ax.set_title('관측소 및 발전소 공간 분포 현황', fontsize=16, fontweight='bold', pad=15, color='#1E293B')
+
+ax.legend(loc='upper right',frameon=True, facecolor='white',
+          edgecolor='#CBD5E1', fontsize=11, markerscale=0.9, borderpad=0.8)
+
+plt.tight_layout()
+plt.savefig('figure/station_plant_distribution.png', dpi=300, bbox_inches='tight', facecolor='white')
+plt.show()
 #%% 2-2. Model Definition
 
 def get_models():
@@ -358,7 +382,7 @@ target_long.to_csv(
 import gc
 
 # 원본 및 전처리 데이터
-del weather_total, weather_observed, weather
+del weather_total
 del weather_train_period, target, meta
 
 # 공간 보간용 배열
@@ -366,9 +390,6 @@ del piv, Y_train, Y_val, Y_all
 del X_train, X_val, X_all, X_plant
 del pred, obs, obs_mask, mask, pred_series
 
-# 공간 위치 및 분할 정보
-del station_meta, plant_meta
-del train_stns, val_stns, all_stns, stn_ids
 
 gc.collect()
 
@@ -626,7 +647,478 @@ sns.boxplot(
 
 plt.tight_layout()
 plt.show()
+#%% Advanced Model: Import
 
+from sklearn.linear_model import (
+    LinearRegression,
+    GammaRegressor,
+    TweedieRegressor
+)
+from sklearn.svm import SVR
+from sklearn.neural_network import MLPRegressor
+from lightgbm import LGBMRegressor
 
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.preprocessing import StandardScaler
 
+#%% Advanced Model: Model Definition
 
+def get_advanced_models(step, col=None):
+
+    # GLM: 반응변수의 정의역에 따른 분포 설정
+    if step == 2:
+        glm = TweedieRegressor(
+            power=1.5,
+            link='log',
+            alpha=0,
+            max_iter=1000
+        )
+
+    elif col in ['일사(MJ/m2)', '강수량(mm)', '풍속(m/s)']:
+        glm = TweedieRegressor(
+            power=1.5,
+            link='log',
+            alpha=0,
+            max_iter=1000
+        )
+
+    else:
+        glm = LinearRegression()
+
+    return {
+        'GLM': glm,
+
+        'SVR': SVR(
+            kernel='rbf',
+            C=1.0,
+            epsilon=0.1,
+            gamma='scale'
+        ),
+
+        'LGBM': LGBMRegressor(
+            n_estimators=100,
+            learning_rate=0.05,
+            num_leaves=7 if step == 1 else 31,
+            min_child_samples=5 if step == 1 else 20,
+            random_state=SEED,
+            verbosity=-1,
+            n_jobs=1 if step == 1 else -1
+        ),
+
+        'MLP': MLPRegressor(
+            hidden_layer_sizes=(32, 16),
+            activation='relu',
+            solver='lbfgs' if step == 1 else 'adam',
+            alpha=0.0001,
+            max_iter=500,
+            random_state=SEED
+        )
+    }
+
+#%% Step 1: Spatial Scaling
+
+X_train = station_meta.loc[
+    train_stns, ['x', 'y']
+].to_numpy()
+
+X_val = station_meta.loc[
+    val_stns, ['x', 'y']
+].to_numpy()
+
+X_plant = plant_meta[['x', 'y']].to_numpy()
+
+center = X_train.mean(axis=0)
+scale = np.sqrt(np.var(X_train, axis=0).mean())
+
+X_train = (X_train - center) / scale
+X_val = (X_val - center) / scale
+X_plant = (X_plant - center) / scale
+#%% Step 1: Spatial Scaling
+
+X_train = station_meta.loc[
+    train_stns, ['x', 'y']
+].to_numpy()
+
+X_val = station_meta.loc[
+    val_stns, ['x', 'y']
+].to_numpy()
+
+X_plant = plant_meta[['x', 'y']].to_numpy()
+
+center = X_train.mean(axis=0)
+scale = np.sqrt(np.var(X_train, axis=0).mean())
+
+X_train = (X_train - center) / scale
+X_val = (X_val - center) / scale
+X_plant = (X_plant - center) / scale
+#%% Step 1: Advanced Spatial Function
+
+def spatial_advanced(X_train, Y_train, X_pred, model_name, col):
+
+    predictions = np.full(
+        (Y_train.shape[0], len(X_pred)),
+        np.nan
+    )
+
+    for i, y in enumerate(Y_train):
+
+        valid = np.isfinite(y)
+
+        if valid.sum() < 3:
+            continue
+
+        X = X_train[valid]
+        y = y[valid]
+
+        # 반응변수가 상수인 경우
+        if np.ptp(y) == 0:
+            predictions[i] = y[0]
+            continue
+
+        model = get_advanced_models(
+            step=1, col=col
+        )[model_name]
+
+        # 반응변수 스케일링
+        if model_name in ['SVR', 'MLP']:
+
+            y_mean = y.mean()
+            y_std = y.std()
+
+            model.fit(X, (y - y_mean) / y_std)
+
+            pred = model.predict(X_pred)
+            pred = pred * y_std + y_mean
+
+        else:
+
+            model.fit(X, y)
+            pred = model.predict(X_pred)
+
+        predictions[i] = pred
+
+    return predictions
+#%% Step 1: Advanced Spatial Validation
+
+weather_train_period = weather[
+    weather['일시'].dt.year <= 2024
+]
+
+advanced_spatial_scores = []
+
+for col in weather_cols:
+
+    piv = weather_train_period.pivot(
+        index='일시',
+        columns='지점',
+        values=col
+    )
+
+    Y_train = piv.reindex(
+        columns=train_stns
+    ).to_numpy()
+
+    Y_val = piv.reindex(
+        columns=val_stns
+    ).to_numpy()
+
+    obs = weather_observed.pivot(
+        index='일시',
+        columns='지점',
+        values=col
+    )
+
+    obs_mask = (
+        obs.reindex(index=piv.index, columns=val_stns)
+        .fillna(False)
+        .to_numpy(dtype=bool)
+    )
+
+    for model_name in get_advanced_models(step=1, col=col):
+
+        pred = spatial_advanced(
+            X_train,
+            Y_train,
+            X_val,
+            model_name,
+            col
+        )
+
+        mask = (
+            np.isfinite(Y_val)
+            & np.isfinite(pred)
+            & obs_mask
+        )
+
+        if mask.sum() == 0:
+            continue
+
+        advanced_spatial_scores.append({
+            '변수': col,
+            '모델': model_name,
+            'MAE': mean_absolute_error(
+                Y_val[mask], pred[mask]
+            ),
+            'RMSE': np.sqrt(
+                mean_squared_error(Y_val[mask], pred[mask])
+            ),
+            'N': mask.sum()
+        })
+
+        print(col, model_name, 'Complete')
+
+advanced_spatial_result = pd.DataFrame(
+    advanced_spatial_scores
+)
+
+print(advanced_spatial_result)
+#%% Step 1: Model Comparison
+
+spatial_comparison = pd.concat([
+    spatial_result.assign(Group='Baseline'),
+    advanced_spatial_result.assign(Group='Advanced')
+], ignore_index=True)
+
+spatial_mae = spatial_comparison.pivot(
+    index='변수',
+    columns='모델',
+    values='MAE'
+)
+
+model_order = [
+    'OLS', '1NN', 'DCT', 'SLP',
+    'GLM', 'SVR', 'LGBM', 'MLP'
+]
+
+spatial_mae = spatial_mae.reindex(columns=model_order)
+
+relative_mae = spatial_mae.div(
+    spatial_mae.min(axis=1).replace(0, np.nan),
+    axis=0
+)
+
+plt.figure(figsize=(12, 10))
+
+sns.heatmap(
+    relative_mae,
+    annot=True,
+    fmt='.2f',
+    cmap='Blues_r'
+)
+
+plt.axvline(4, color='black', linewidth=2)
+plt.title('Spatial Model Comparison')
+plt.tight_layout()
+plt.show()
+#%% Step 1: Best Model Selection
+
+best_spatial = (
+    spatial_comparison
+    .sort_values('MAE')
+    .drop_duplicates('변수')
+    .set_index('변수')['모델']
+)
+
+print(best_spatial)
+
+all_stns = station_meta.index.to_numpy()
+
+X_all = station_meta.loc[
+    all_stns, ['x', 'y']
+].to_numpy()
+
+X_all = (X_all - center) / scale
+
+advanced_names = ['GLM', 'SVR', 'LGBM', 'MLP']
+
+for col, model_name in best_spatial.items():
+
+    piv = weather.pivot(
+        index='일시',
+        columns='지점',
+        values=col
+    )
+
+    Y_all = piv.reindex(
+        columns=all_stns
+    ).to_numpy()
+
+    if model_name in advanced_names:
+
+        pred = spatial_advanced(
+            X_all, Y_all, X_plant,
+            model_name, col
+        )
+
+    else:
+
+        pred = spatial(
+            X_all, Y_all, X_plant,
+            model_name
+        )
+
+    for i, row in plant_meta.iterrows():
+
+        pred_series = pd.Series(
+            pred[:, i],
+            index=piv.index
+        )
+
+        mask = (
+            target_long['경도'].eq(row['경도'])
+            & target_long['위도'].eq(row['위도'])
+        )
+
+        target_long.loc[mask, col] = (
+            target_long.loc[mask, '일시'].map(pred_series)
+        )
+
+target_long.to_csv(
+    'step1_advanced_prediction.csv',
+    index=False,
+    encoding='utf-8-sig'
+)
+#%% Step 2: Advanced Temporal Function
+
+def temporal_advanced(X_train, y_train, X_pred, model_name):
+
+    model = get_advanced_models(step=2)[model_name]
+
+    if model_name in ['SVR', 'MLP']:
+
+        y_mean = y_train.mean()
+        y_std = max(y_train.std(), 1e-8)
+
+        model.fit(
+            X_train,
+            (y_train - y_mean) / y_std
+        )
+
+        pred = model.predict(X_pred)
+        pred = pred * y_std + y_mean
+
+    else:
+
+        model.fit(X_train, y_train)
+        pred = model.predict(X_pred)
+
+    pred = np.clip(pred, 0, None)
+
+    return model, pred
+#%% Step 2: Advanced Temporal Validation
+
+advanced_temporal_scores = []
+advanced_temporal_models = {}
+advanced_val_predictions = {}
+
+capacity_val = val_df['설비용량(kW)'].to_numpy()
+
+for model_name in get_advanced_models(step=2):
+
+    model, pred = temporal_advanced(
+        X_train,
+        y_train,
+        X_val,
+        model_name
+    )
+
+    advanced_temporal_models[model_name] = model
+    advanced_val_predictions[model_name] = pred
+
+    advanced_temporal_scores.append({
+        '모델': model_name,
+        **evaluate(y_val, pred, capacity_val)
+    })
+
+    print(model_name, 'Complete')
+
+advanced_temporal_result = pd.DataFrame(
+    advanced_temporal_scores
+).sort_values('NMAE(%)')
+
+print(advanced_temporal_result)
+#%% Step 2: Baseline Refit
+
+temporal_scores = []
+val_predictions = {}
+
+for model_name in get_models():
+
+    model, pred = temporal(
+        X_train, y_train, X_val, model_name
+    )
+
+    val_predictions[model_name] = pred
+
+    temporal_scores.append({
+        '모델': model_name,
+        **evaluate(y_val, pred, capacity_val)
+    })
+
+temporal_result = pd.DataFrame(temporal_scores)
+#%% Step 2: Model Comparison
+
+temporal_comparison = pd.concat([
+    temporal_result.assign(Group='Baseline'),
+    advanced_temporal_result.assign(Group='Advanced')
+], ignore_index=True)
+
+print(
+    temporal_comparison
+    .sort_values('NMAE(%)')
+    .to_string(index=False)
+)
+
+fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+
+for ax, metric in zip(
+    axes, ['MAE', 'RMSE', 'NMAE(%)']
+):
+
+    sns.barplot(
+        data=temporal_comparison,
+        x='모델',
+        y=metric,
+        hue='Group',
+        order=model_order,
+        dodge=False,
+        ax=ax
+    )
+
+    ax.set_title(metric)
+    ax.tick_params(axis='x', rotation=45)
+
+plt.tight_layout()
+plt.show()
+#%% Model Improvement
+
+pairs = [
+    ('OLS', 'GLM'),
+    ('1NN', 'SVR'),
+    ('DCT', 'LGBM'),
+    ('SLP', 'MLP')
+]
+
+scores = temporal_comparison.set_index('모델')
+
+improvement = []
+
+for base, adv in pairs:
+
+    base_score = scores.loc[base, 'NMAE(%)']
+    adv_score = scores.loc[adv, 'NMAE(%)']
+
+    improvement.append({
+        'Baseline': base,
+        'Advanced': adv,
+        'Baseline NMAE': base_score,
+        'Advanced NMAE': adv_score,
+        '개선율(%)': (
+            (base_score - adv_score) / base_score * 100
+            if base_score > 0 else np.nan
+        )
+    })
+
+improvement_df = pd.DataFrame(improvement)
+
+print(improvement_df.to_string(index=False))
