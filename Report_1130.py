@@ -412,3 +412,90 @@ for ax in axes.flat:
     ax.axhline(0, color='black', linestyle='--', linewidth=1)
 plt.tight_layout()
 plt.show()
+
+# %% 6. 발전기별 시간당 발전량 결측 히트맵
+# 전체 코드 실행 후 추가 실행 가능
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap, BoundaryNorm
+from matplotlib.patches import Patch
+
+def plot_power_missing_map(name):
+    # target_clean은 날짜 × 24시간 형태이므로 stack/pivot 없이 바로 사용
+    daily = (
+        target_clean.loc[target_clean["발전기명"].eq(name), ["날짜", *hour_cols]]
+        .set_index("날짜")
+        .sort_index()
+    )
+    if daily.empty:
+        raise ValueError(f"발전기 자료가 없습니다: {name}")
+
+    missing = daily[hour_cols].isna()
+    n_missing = int(missing.to_numpy().sum())
+    n_total = missing.size
+
+    colors = ["#E0E0E0", "#E53935"]
+    cmap = ListedColormap(colors)
+    norm = BoundaryNorm([-0.5, 0.5, 1.5], cmap.N)
+
+    fig, ax = plt.subplots(figsize=(11.5, 6.2))
+    fig.subplots_adjust(left=0.12, right=0.98, top=0.85, bottom=0.13)
+
+    ax.imshow(
+        missing.to_numpy(dtype=np.uint8),
+        aspect="auto",
+        interpolation="nearest",
+        cmap=cmap,
+        norm=norm,
+    )
+
+    # 4년치 날짜를 한 장에 표시하면 하루짜리 결측이 축소 과정에서
+    # 사라질 수 있어, 실제 결측 셀에만 가는 빨간 선을 한 번 더 표시
+    day_pos, hour_pos = np.where(missing.to_numpy())
+    ax.hlines(
+        day_pos, hour_pos - 0.5, hour_pos + 0.5,
+        colors=colors[1], linewidths=0.5,
+    )
+
+    # 원자료의 01시~24시는 각 1시간 구간의 종료 시각
+    tick_cols = [0, 3, 7, 11, 15, 19, 23]
+    ax.set_xticks(tick_cols, [hour_cols[i] for i in tick_cols])
+    ax.set_xlabel("발전량 집계 종료 시각 (24시 = 다음 날 00시)")
+    ax.set_ylabel("원자료 날짜")
+
+    # 첫날·마지막 날과 매년 1월 1일만 표시해 발표 화면에서도 읽히게 함
+    year_starts = np.flatnonzero(
+        (daily.index.month == 1) & (daily.index.day == 1)
+    )
+    tick_days = np.unique(np.r_[0, year_starts, len(daily) - 1])
+    ax.set_yticks(tick_days, daily.index[tick_days].strftime("%Y-%m-%d"))
+
+    fig.suptitle(
+        f"{name} | 시간당 발전량 결측 현황",
+        x=0.12, y=0.97, ha="left", fontsize=17, fontweight="bold",
+    )
+    ax.set_title(
+        f"전체 {n_total:,}개 시간 구간 중 결측 {n_missing:,}개 "
+        f"({n_missing / n_total:.2%})",
+        loc="left", fontsize=11, pad=10,
+    )
+    ax.legend(
+        handles=[
+            Patch(facecolor=colors[0], label="실측값 있음"),
+            Patch(facecolor=colors[1], label="결측"),
+        ],
+        loc="lower right", bbox_to_anchor=(1, 1.01),
+        ncol=2, frameon=False, borderaxespad=0,
+    )
+
+    # 기존 코드의 그림 저장 함수 사용
+    save_figure(fig, f"06_발전량_결측히트맵_{name}.png")
+    return missing
+
+
+# 발전기 5기 각각 저장. 반환값은 원자료 날짜 × 종료 시각의 결측 여부 표.
+power_missing_maps = {
+    name: plot_power_missing_map(name)
+    for name in target_clean["발전기명"].drop_duplicates()
+}
